@@ -62,4 +62,7 @@ func TestAPR(t *testing.T) {
 	if _, err := APR(d("10"), d("0"), 365); err == nil {
 		t.Fatal("want error for zero stake")
 	}
+	if _, err := APR(d("-10"), d("73000"), 365); !errors.Is(err, ErrNegativeAmount) {
+		t.Fatalf("want ErrNegativeAmount for a negative reward, got %v", err)
+	}
 }
