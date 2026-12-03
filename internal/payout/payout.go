@@ -66,3 +66,13 @@ func Build(items []Item, maxItems int) ([]Batch, error) {
 	}
 	return batches, nil
 }
+
+// Scale 把每笔打款按 num/den 的比例缩放，用于资金池不足额时按比例分摊。
+func Scale(items []Item, num, den int64) []Item {
+	out := make([]Item, len(items))
+	for i, it := range items {
+		ratio := decimal.NewFromInt(num).Div(decimal.NewFromInt(den))
+		out[i] = Item{Address: it.Address, Amount: it.Amount.Mul(ratio)}
+	}
+	return out
+}

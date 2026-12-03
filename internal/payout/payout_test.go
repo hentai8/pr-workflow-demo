@@ -42,3 +42,10 @@ func TestBuildRejectsBadInput(t *testing.T) {
 		t.Fatal("want error for maxItems 0")
 	}
 }
+
+func TestScaleHalves(t *testing.T) {
+	out := Scale([]Item{{"0xa", d("10")}, {"0xb", d("4")}}, 1, 2)
+	if !out[0].Amount.Equal(d("5")) || !out[1].Amount.Equal(d("2")) {
+		t.Fatalf("unexpected: %+v", out)
+	}
+}
