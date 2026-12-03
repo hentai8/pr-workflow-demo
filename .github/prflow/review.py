@@ -8,7 +8,7 @@
 为什么要分步：审查员读的是 PR 里的内容，要当作不可信输入。让它运行的那一步里
 没有任何 GitHub 令牌，它就没有东西可以泄露，也没有办法伪造门禁状态。
 
-不带步骤名直接调用是“一步跑完”，只用于本地试跑（--dry-run）和从旧版本过渡。
+不带步骤名、加 --dry-run 是本地试跑：只跑审查并打印结果，不碰 GitHub。
 门禁结果写在提交状态里，不靠任务本身的成败：任务失败只表示“审查没跑完”。
 """
 from __future__ import annotations
@@ -219,14 +219,14 @@ def _load(path: pathlib.Path):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("phase", nargs="?", choices=PHASES, help="不给就是一步跑完")
+    ap.add_argument("phase", nargs="?", choices=PHASES, help="不给时必须加 --dry-run")
     ap.add_argument("--reviewer", required=True)
     ap.add_argument("--head", required=True, help="PR head 的提交")
     ap.add_argument("--src", help="被审查代码的检出目录（PR 的 head）。run 需要")
     ap.add_argument("--base", help="目标分支的提交。run 需要")
     ap.add_argument("--pr", type=int, help="PR 编号。prepare 和 publish 需要")
     ap.add_argument("--work", help="三个步骤之间传文件的目录")
-    ap.add_argument("--dry-run", action="store_true", help="一步跑完时：只在本地跑审查并打印结果，不碰 GitHub")
+    ap.add_argument("--dry-run", action="store_true", help="本地试跑：只跑审查并打印结果，不碰 GitHub")
     ap.add_argument("--previous", help="--dry-run 时用的“之前报告过的问题”JSON 文件")
     args = ap.parse_args()
 
@@ -253,20 +253,18 @@ def main() -> int:
     if args.phase == "publish":
         return phase_publish(lib.GitHub(), args, cfg, _load(work / "result.json"))
 
-    # 一步跑完。
-    if args.dry_run:
-        known = _load(pathlib.Path(args.previous)) if args.previous else []
-        result = phase_run(args, cfg, known or [])
-        if result.get("ok") and not result.get("empty"):
-            lines = {path: set(nums) for path, nums in result.pop("lines").items()}
-            after = [{**f, "state": "fixed"} if result["verdicts"].get(f["id"], {}).get("status") == "fixed" else f
-                     for f in known or []] + [{"severity": f["severity"], "state": "open"} for f in result["findings"]]
-            result["findings"] = [{**f, "anchor": lib.anchor(f, lines)} for f in result["findings"]]
-            result["gate"] = lib.gate(after)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0 if result.get("ok") else 1
-    gh = lib.GitHub()
-    return phase_publish(gh, args, cfg, phase_run(args, cfg, phase_prepare(gh, args)))
+    if not args.dry_run:
+        ap.error("要么给出步骤名（prepare / run / publish），要么加 --dry-run")
+    known = _load(pathlib.Path(args.previous)) if args.previous else []
+    result = phase_run(args, cfg, known or [])
+    if result.get("ok") and not result.get("empty"):
+        lines = {path: set(nums) for path, nums in result.pop("lines").items()}
+        after = [{**f, "state": "fixed"} if result["verdicts"].get(f["id"], {}).get("status") == "fixed" else f
+                 for f in known or []] + [{"severity": f["severity"], "state": "open"} for f in result["findings"]]
+        result["findings"] = [{**f, "anchor": lib.anchor(f, lines)} for f in result["findings"]]
+        result["gate"] = lib.gate(after)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result.get("ok") else 1
 
 
 if __name__ == "__main__":
