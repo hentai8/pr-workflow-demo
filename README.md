@@ -63,7 +63,7 @@ AI 意见怎么处理：
 
 ## 首次设置
 
-需要 `gh` 已登录，登录账号是这个仓库的管理员。Dependabot 要求仓库开启依赖图（Settings → Advanced Security → Dependency graph），没开的话配置文件写得再对它也不会运行；设置脚本会一并开启。分支规则在私有仓库上需要 GitHub Team 及以上套餐，公开仓库不受限制。
+需要 `gh` 已登录，登录账号是这个仓库的管理员。Dependabot 要求仓库开启依赖图（在仓库设置的安全相关页面里，名字是 Dependency graph），没开的话配置文件写得再对它也不会运行。设置脚本会尝试开启，开不了时会提示，不影响其余设置。分支规则在私有仓库上需要 GitHub Team 及以上套餐，公开仓库不受限制。
 
 ```bash
 git push -u origin main

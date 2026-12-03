@@ -92,7 +92,12 @@ def repo_settings(repo: str, default_branch: str):
 
 def dependency_graph(repo: str):
     step("开启依赖图和依赖告警（Dependabot 的前提，没开的话它不会运行）")
-    gh("api", "-X", "PUT", f"repos/{repo}/vulnerability-alerts", write=True)
+    try:
+        gh("api", "-X", "PUT", f"repos/{repo}/vulnerability-alerts", write=True)
+    except ApiError as err:
+        # 不让它中断后面的步骤：分支规则比 Dependabot 重要。
+        print(f"   !! 没能开启（{err}）。\n      其余设置照常继续。之后在仓库设置的安全相关页面里手动打开 Dependency graph，"
+              "Dependabot 才会运行。")
 
 
 def endpoints(repo: str, args):
