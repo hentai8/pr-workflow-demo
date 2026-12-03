@@ -2,6 +2,7 @@
 #
 # 每个审查位独立运行、独立出状态。流程脚本取自目标分支，被审查的代码取自 PR：
 # 这样 PR 里即使改了审查脚本或提示词，也要等合并之后才生效。
+# 取的是目标分支当前的最新版本，不是事件里记录的 base.sha（那个可能是 PR 上次更新时的旧提交）。
 name: AI 审查
 
 on:
@@ -45,7 +46,7 @@ jobs:
       - name: 检出流程脚本（目标分支上的版本）
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.base_ref }}
           path: tooling
           sparse-checkout: .github/prflow
           persist-credentials: false
@@ -103,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.base_ref }}
           sparse-checkout: .github/prflow
           persist-credentials: false
       - env:

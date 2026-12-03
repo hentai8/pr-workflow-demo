@@ -22,7 +22,7 @@ jobs:
       - name: 检出流程脚本（目标分支上的版本）
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.base_ref }}
           sparse-checkout: .github/prflow
           persist-credentials: false
       - env:
