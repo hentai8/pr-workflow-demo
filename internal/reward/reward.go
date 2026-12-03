@@ -60,3 +60,13 @@ func PerValidator(total decimal.Decimal, validators int64) decimal.Decimal {
 	share, _ := total.QuoRem(decimal.NewFromInt(validators), 0)
 	return share
 }
+
+// Average 返回最近若干个周期的平均奖励，用来给前端展示“近期每期收益”。
+func Average(rewards []decimal.Decimal) decimal.Decimal {
+	sum := decimal.Zero
+	for _, r := range rewards {
+		sum = sum.Add(r)
+	}
+	avg, _ := sum.QuoRem(decimal.NewFromInt(int64(len(rewards))), 0)
+	return avg
+}
