@@ -53,7 +53,7 @@ AI 意见怎么处理：
 | `scripts/set_review_tokens.sh` | 把两个接口密钥存进仓库 Secrets，密钥只从键盘读入 |
 | `CLAUDE.md`、`AGENTS.md` | 写给 Claude Code 和 Codex 的“提 PR”步骤 |
 
-两个审查位分别用 Claude Code 和 Codex 的命令行工具在 runner 上无交互运行，只有只读能力。接口的密钥和地址是仓库 Secret，模型名是仓库变量。Secret 要在 Actions 和 Dependabot 两处各存一份，后者供 Dependabot 开的 PR 使用。
+两个审查位分别用 Claude Code 和 Codex 的命令行工具在 runner 上无交互运行，只有只读能力。审查员读的是 PR 里的内容，按不可信输入对待：运行它的那一步里没有 GitHub 令牌，只有它自己那个接口的密钥；评论和门禁状态由前后两个不运行 AI 的步骤来写；它的输出在发布前会滤掉密钥原文。接口的密钥和地址是仓库 Secret，模型名是仓库变量。Secret 要在 Actions 和 Dependabot 两处各存一份，后者供 Dependabot 开的 PR 使用。
 
 | 名称 | 类型 | 说明 |
 |---|---|---|

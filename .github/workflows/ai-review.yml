@@ -26,8 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
-      # GitHub 只允许带“内容写权限”的令牌把评论对话标为已解决。这个令牌只给流程脚本用，
-      # 不会传给审查用的命令行工具（见 .github/prflow/agents.py）。
+      # GitHub 只允许带“内容写权限”的令牌把评论对话标为已解决。
+      # 这个令牌只传给“准备”和“发布”两步，运行审查员的那一步拿不到它。
       contents: write
       pull-requests: write
       statuses: write
@@ -35,6 +35,11 @@ jobs:
       fail-fast: false
       matrix:
         reviewer: [claude, codex]
+    env:
+      REVIEWER: ${{ matrix.reviewer }}
+      PR: ${{ github.event.pull_request.number }}
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD: ${{ github.event.pull_request.head.sha }}
     steps:
       - name: 检出流程脚本（目标分支上的版本）
         uses: actions/checkout@v7
@@ -55,12 +60,50 @@ jobs:
         with:
           node-version: 22
       - name: 安装审查用的命令行工具
-        env:
-          REVIEWER: ${{ matrix.reviewer }}
         run: |
           pkg=$(python3 -c "import os,tomllib;print(tomllib.load(open('tooling/.github/prflow/config.toml','rb'))['reviewers'][os.environ['REVIEWER']]['cli_package'])")
           npm install --global "$pkg"
-      - name: 审查并写入门禁状态
+      # 审查分三步跑。审查员读的是 PR 里的内容，要当作不可信输入：
+      # 让它运行的那一步（中间一步）里没有 GitHub 令牌，只有它自己那个接口的密钥。
+      - name: 看目标分支上的流程脚本是否支持分步运行
+        id: mode
+        run: |
+          if grep -q '^PHASES = ' tooling/.github/prflow/review.py; then
+            echo "phased=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "phased=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: 准备：标记进行中，取回之前报过的问题
+        if: steps.mode.outputs.phased == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >
+          python3 tooling/.github/prflow/review.py prepare
+          --reviewer "$REVIEWER" --pr "$PR" --head "$HEAD" --work "$RUNNER_TEMP/prflow"
+      - name: 审查（这一步没有 GitHub 令牌）
+        if: steps.mode.outputs.phased == 'true'
+        env:
+          CLAUDE_REVIEW_TOKEN: ${{ matrix.reviewer == 'claude' && secrets.CLAUDE_REVIEW_TOKEN || '' }}
+          CLAUDE_REVIEW_BASE_URL: ${{ matrix.reviewer == 'claude' && secrets.CLAUDE_REVIEW_BASE_URL || '' }}
+          CLAUDE_REVIEW_MODEL: ${{ vars.CLAUDE_REVIEW_MODEL }}
+          CODEX_REVIEW_TOKEN: ${{ matrix.reviewer == 'codex' && secrets.CODEX_REVIEW_TOKEN || '' }}
+          CODEX_REVIEW_BASE_URL: ${{ matrix.reviewer == 'codex' && secrets.CODEX_REVIEW_BASE_URL || '' }}
+          CODEX_REVIEW_MODEL: ${{ vars.CODEX_REVIEW_MODEL }}
+        run: >
+          python3 tooling/.github/prflow/review.py run
+          --reviewer "$REVIEWER" --src src --base "$BASE" --head "$HEAD" --work "$RUNNER_TEMP/prflow"
+      - name: 发布意见并写入门禁状态
+        # 上一步失败也要跑：没有结果文件时，这里把状态写成“审查没跑完”。
+        if: ${{ !cancelled() && steps.mode.outputs.phased == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >
+          python3 tooling/.github/prflow/review.py publish
+          --reviewer "$REVIEWER" --pr "$PR" --head "$HEAD" --work "$RUNNER_TEMP/prflow"
+      # 过渡用：流程脚本取自目标分支，目标分支还是旧版脚本时只能一步跑完。
+      # 这个 PR 合并后就走不到这里了，下一个 PR 把这一步删掉。
+      - name: 过渡：按旧方式一步跑完
+        if: steps.mode.outputs.phased != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CLAUDE_REVIEW_TOKEN: ${{ secrets.CLAUDE_REVIEW_TOKEN }}
@@ -71,10 +114,7 @@ jobs:
           CODEX_REVIEW_MODEL: ${{ vars.CODEX_REVIEW_MODEL }}
         run: >
           python3 tooling/.github/prflow/review.py
-          --reviewer "${{ matrix.reviewer }}" --src src
-          --pr "${{ github.event.pull_request.number }}"
-          --base "${{ github.event.pull_request.base.sha }}"
-          --head "${{ github.event.pull_request.head.sha }}"
+          --reviewer "$REVIEWER" --src src --pr "$PR" --base "$BASE" --head "$HEAD"
 
   hotfix-summary:
     name: 热修复 · 补发布摘要状态

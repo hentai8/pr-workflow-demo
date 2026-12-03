@@ -46,13 +46,15 @@ jobs:
         run: |
           pkg=$(python3 -c "import tomllib;print(next(iter(tomllib.load(open('.github/prflow/config.toml','rb'))['reviewers'].values()))['cli_package'])")
           npm install --global "$pkg"
-      - name: 同步发布 PR 与回合并 PR
+      # 和 AI 审查一样分步：让 AI 写摘要的那一步没有 GitHub 令牌。
+      # 摘要由 config.toml 里的第一个审查位来写，这里只给它那一个接口的密钥。
+      - name: 计划：算出要开哪些 PR，让 AI 写摘要（这一步没有 GitHub 令牌）
         env:
-          GITHUB_TOKEN: ${{ github.token }}
           CLAUDE_REVIEW_TOKEN: ${{ secrets.CLAUDE_REVIEW_TOKEN }}
           CLAUDE_REVIEW_BASE_URL: ${{ secrets.CLAUDE_REVIEW_BASE_URL }}
           CLAUDE_REVIEW_MODEL: ${{ vars.CLAUDE_REVIEW_MODEL }}
-          CODEX_REVIEW_TOKEN: ${{ secrets.CODEX_REVIEW_TOKEN }}
-          CODEX_REVIEW_BASE_URL: ${{ secrets.CODEX_REVIEW_BASE_URL }}
-          CODEX_REVIEW_MODEL: ${{ vars.CODEX_REVIEW_MODEL }}
-        run: python3 .github/prflow/release.py sync --src .
+        run: python3 .github/prflow/release.py plan --src . --plan "$RUNNER_TEMP/prflow-plan.json"
+      - name: 执行：开或更新 PR，写入状态
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/prflow/release.py apply --plan "$RUNNER_TEMP/prflow-plan.json"
