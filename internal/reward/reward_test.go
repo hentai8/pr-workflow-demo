@@ -75,3 +75,10 @@ func TestPerValidator(t *testing.T) {
 		t.Fatalf("got %s, want 0", got)
 	}
 }
+
+func TestAverage(t *testing.T) {
+	got := Average([]decimal.Decimal{d("10"), d("20"), d("31")})
+	if !got.Equal(d("20")) {
+		t.Fatalf("got %s, want 20", got)
+	}
+}
