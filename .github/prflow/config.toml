@@ -29,6 +29,10 @@ cli = "codex"
 cli_package = "@openai/codex@0.142.0"
 
 [release]
+# 发布摘要由哪个审查位的模型来写。换成别的审查位时，
+# 同时把 .github/workflows/release-pr.yml 里“计划”那一步的密钥换成它的。
+summary_writer = "claude"
+
 # 发布摘要里单独列出的高危路径。只做提示，不额外要求审批。
 [release.high_risk_paths]
 "打款" = ["internal/payout/**"]

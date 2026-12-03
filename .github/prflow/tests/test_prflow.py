@@ -1,11 +1,16 @@
 """prflow 纯逻辑的单元测试。运行：python3 -m unittest discover -s .github/prflow/tests -v"""
+import json
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import agents  # noqa: E402
 import lib  # noqa: E402
 import release  # noqa: E402
 import review  # noqa: E402
@@ -148,6 +153,30 @@ class MatchTest(unittest.TestCase):
         self.assertFalse(lib.match_any("docs/go.mod.md", ["go.mod"]))
 
 
+class ChildEnvTest(unittest.TestCase):
+    ENV = {"PATH": "/bin", "GITHUB_TOKEN": "t", "GH_TOKEN": "t", "CLAUDECODE": "1",
+           "CLAUDE_REVIEW_TOKEN": "a", "CLAUDE_REVIEW_BASE_URL": "u",
+           "CODEX_REVIEW_TOKEN": "b", "CODEX_REVIEW_MODEL": "m"}
+
+    def test_reviewer_never_sees_github_token_or_the_other_reviewers_secret(self):
+        claude = agents.child_env("claude", self.ENV)
+        self.assertEqual(sorted(claude), ["CLAUDE_REVIEW_BASE_URL", "CLAUDE_REVIEW_TOKEN", "PATH"])
+        codex = agents.child_env("codex", self.ENV)
+        self.assertEqual(sorted(codex), ["CODEX_REVIEW_MODEL", "CODEX_REVIEW_TOKEN", "PATH"])
+
+
+class RedactTest(unittest.TestCase):
+    def test_secrets_are_removed_from_nested_model_output(self):
+        out = lib.redact({"summary": "key=sk-secret-1234", "items": [{"t": "x sk-secret-1234 y"}, 3]},
+                         ["sk-secret-1234"])
+        self.assertEqual(out, {"summary": "key=[已隐去]", "items": [{"t": "x [已隐去] y"}, 3]})
+
+    def test_env_secrets_are_picked_by_name(self):
+        env = {"CLAUDE_REVIEW_TOKEN": "sk-secret-1234", "CODEX_REVIEW_BASE_URL": "https://proxy.example",
+               "CODEX_REVIEW_MODEL": "some-model-name", "X_TOKEN": "short", "PATH": "/usr/bin:/bin"}
+        self.assertEqual(sorted(lib.env_secrets(env)), ["https://proxy.example", "sk-secret-1234"])
+
+
 class NormalizeTest(unittest.TestCase):
     def test_untrusted_output_is_cleaned_sorted_and_capped(self):
         raw = [
@@ -220,6 +249,8 @@ class ReleaseGitTest(unittest.TestCase):
         self.publish()
         self.assertTrue(release.same_tree(self.work, "develop", "pre-release"))
         self.assertTrue(release.same_tree(self.work, "pre-release", "main"))
+        self.assertEqual(release.make_plan(self.work, "pre-release", lib.load_config()),
+                         {"branch": "pre-release", "backmerge": None, "release": None})
         # 正常发布之后不应该出现回合并。
         self.assertFalse(release.merge_changes_target(self.work, "main", "pre-release"))
         self.assertFalse(release.merge_changes_target(self.work, "pre-release", "develop"))
@@ -231,6 +262,10 @@ class ReleaseGitTest(unittest.TestCase):
         self.git("merge", "-q", "--no-ff", "hotfix/fee", "-m", "Merge hotfix")
         self.publish()
         self.assertTrue(release.merge_changes_target(self.work, "main", "pre-release"))
+        plan = release.make_plan(self.work, "main", lib.load_config())
+        self.assertEqual((plan["backmerge"]["upper"], plan["backmerge"]["lower"]), ("main", "pre-release"))
+        self.assertIsNone(plan["release"])
+        self.assertIn("回合并：main → pre-release", release.backmerge_text(plan["backmerge"])[0])
 
         # 回合并 main → pre-release → develop 之后，一切归位，也不会再触发新的发布。
         for target, source in (("pre-release", "main"), ("develop", "pre-release")):
@@ -252,6 +287,70 @@ class ReleaseGitTest(unittest.TestCase):
         for needle in ("internal/payout/p.go", "由 @bob 确认为误报：上游已校验", "AI 概述生成失败", "feat: y (#3)"):
             self.assertIn(needle, body)
         self.assertEqual(lib.parse_marker(body)["kind"], "release")
+
+
+class PhaseRunTest(unittest.TestCase):
+    """“审查”这一步：不碰 GitHub，只产出结果文件。用假的审查员代替真实的命令行工具。"""
+
+    SECRET = "sk-test-secret-0001"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = self.tmp.name
+        run = lambda *a: subprocess.run(["git", *a], cwd=self.repo, check=True, capture_output=True, text=True).stdout
+        run("init", "-q", "-b", "main")
+        run("config", "user.email", "t@example.com")
+        run("config", "user.name", "t")
+        pathlib.Path(self.repo, "a.go").write_text("package a\n\nfunc A() int { return 1 }\n")
+        run("add", "-A")
+        run("commit", "-q", "-m", "base")
+        self.base = run("rev-parse", "HEAD").strip()
+        pathlib.Path(self.repo, "a.go").write_text("package a\n\nfunc A() int { return 2 }\n")
+        run("commit", "-q", "-am", "head")
+        self.head = run("rev-parse", "HEAD").strip()
+        self.cfg = lib.load_config()
+        self.known = [{"id": "c1", "state": "open", "severity": "critical", "file": "a.go", "line": 3, "title": "t"},
+                      {"id": "d1", "state": "dismissed", "severity": "warning", "file": "a.go", "line": 3, "title": "u"}]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def args(self, head=None):
+        return types.SimpleNamespace(reviewer="claude", src=self.repo, base=self.base, head=head or self.head)
+
+    def reviewer(self, echo_token=True):
+        def fake(prompt, cwd, schema, timeout):
+            first = pathlib.Path(cwd, ".prflow-review", "diff.patch").read_text().splitlines()[0]
+            token = first.split(": ", 1)[1] if echo_token else "wrong"
+            return {"diff_token": first if echo_token else token, "summary": f"泄露测试 {self.SECRET}",
+                    "previous": [{"id": "c1", "status": "fixed", "note": "已加校验"},
+                                 {"id": "d1", "status": "fixed", "note": ""},
+                                 {"id": "made-up", "status": "fixed", "note": ""}],
+                    "findings": [{"severity": "warning", "file": "a.go", "line": 3,
+                                  "title": f"带密钥 {self.SECRET}", "detail": "d", "suggestion": ""}]}
+        return fake
+
+    def run_phase(self, fake, head=None):
+        with mock.patch.dict(agents.RUNNERS, {"claude": fake}), \
+                mock.patch.dict(os.environ, {"CLAUDE_REVIEW_TOKEN": self.SECRET}):
+            return review.phase_run(self.args(head), self.cfg, self.known)
+
+    def test_result_is_complete_and_carries_no_secret(self):
+        result = self.run_phase(self.reviewer())
+        self.assertTrue(result["ok"])
+        self.assertNotIn(self.SECRET, json.dumps(result, ensure_ascii=False))
+        self.assertEqual(result["lines"], {"a.go": [1, 2, 3]})
+        self.assertEqual(result["findings"][0]["title"], "带密钥 [已隐去]")
+        # 只认仍未解决的旧问题：已确认误报的和模型编出来的编号都不算。
+        self.assertEqual(result["verdicts"], {"c1": {"status": "fixed", "note": "已加校验"}})
+
+    def test_reviewer_that_did_not_read_the_diff_fails_closed(self):
+        result = self.run_phase(self.reviewer(echo_token=False))
+        self.assertFalse(result["ok"])
+        self.assertIn("没有读到 diff", result["error"])
+
+    def test_no_changes(self):
+        self.assertEqual(self.run_phase(self.reviewer(), head=self.base), {"ok": True, "empty": True})
 
 
 if __name__ == "__main__":

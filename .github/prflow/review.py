@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""对一个 PR 跑一个审查位。
+"""对一个 PR 跑一个审查位。分三步，由工作流里三个不同的步骤调用：
 
-步骤：取 diff → 让审查员（Claude Code 或 Codex）审 → 复查它之前报过的问题
-→ 把新问题发成行内评论 → 根据全部问题的状态写门禁状态 ai-review/<审查位>。
+  prepare  （有 GitHub 令牌）把状态标成进行中，取回这个审查位之前报过的问题。
+  run      （没有 GitHub 令牌）取 diff，让审查员（Claude Code 或 Codex）审，把结果写成文件。
+  publish  （有 GitHub 令牌）读结果文件：复查旧问题、把新问题发成行内评论、写门禁状态。
 
-门禁结果写在提交状态里，不靠这个任务本身的成败：任务失败只表示“审查没跑完”。
+为什么要分步：审查员读的是 PR 里的内容，要当作不可信输入。让它运行的那一步里
+没有任何 GitHub 令牌，它就没有东西可以泄露，也没有办法伪造门禁状态。
+
+不带步骤名、加 --dry-run 是本地试跑：只跑审查并打印结果，不碰 GitHub。
+门禁结果写在提交状态里，不靠任务本身的成败：任务失败只表示“审查没跑完”。
 """
 from __future__ import annotations
 
@@ -104,46 +109,25 @@ def upsert_summary(gh: lib.GitHub, pr: int, reviewer: str, body: str):
     gh.request("POST", gh.r(f"/issues/{pr}/comments"), {"body": body})
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--reviewer", required=True)
-    ap.add_argument("--src", required=True, help="被审查代码的检出目录（PR 的 head）")
-    ap.add_argument("--base", required=True, help="目标分支的提交")
-    ap.add_argument("--head", required=True, help="PR head 的提交")
-    ap.add_argument("--pr", type=int, help="PR 编号。--dry-run 时可以不给")
-    ap.add_argument("--dry-run", action="store_true", help="只在本地跑审查并打印结果，不碰 GitHub")
-    ap.add_argument("--previous", help="--dry-run 时用的“之前报告过的问题”JSON 文件")
-    args = ap.parse_args()
+PHASES = ("prepare", "run", "publish")
 
-    cfg = lib.load_config()
-    if args.reviewer not in cfg["reviewers"]:
-        print(f"::error::config.toml 里没有审查位 {args.reviewer}")
-        return 2
-    reviewer = cfg["reviewers"][args.reviewer]
-    label, rv = reviewer["label"], cfg["review"]
-    context = lib.status_context(args.reviewer)
-    gh = None if args.dry_run else lib.GitHub()
-    url = lib.run_url()
+def known_findings(mine: list[dict]) -> list[dict]:
+    """给审查员看的“之前报过的问题”：仍未解决的要它复查，已确认误报的要它别再报。"""
+    return [{k: f.get(k) for k in ("id", "state", "severity", "file", "line", "title")}
+            for f in mine if f.get("state") in ("open", "dismissed")]
 
-    if gh:
-        gh.set_status(args.head, context, "pending", "审查中", url)
 
+def phase_prepare(gh: lib.GitHub, args) -> list[dict]:
+    gh.set_status(args.head, lib.status_context(args.reviewer), "pending", "审查中", lib.run_url())
+    return known_findings([f for f in gh.load_findings(args.pr) if f.get("reviewer") == args.reviewer])
+
+
+def phase_run(args, cfg: dict, known: list[dict]) -> dict:
+    """跑审查员，返回可以直接存成文件的结果。这一步不需要、也不应该有 GitHub 令牌。"""
+    reviewer, rv = cfg["reviewers"][args.reviewer], cfg["review"]
     diff, truncated = build_diff(args.src, args.base, args.head, rv["exclude"], rv["max_diff_bytes"])
     if not diff.strip():
-        print("没有需要审查的改动。")
-        if gh:
-            gh.set_status(args.head, context, "success", "没有需要审查的改动", url)
-        return 0
-    lines = lib.changed_lines(diff)
-
-    if gh:
-        mine = [f for f in gh.load_findings(args.pr) if f.get("reviewer") == args.reviewer]
-    elif args.previous:
-        mine = json.loads(pathlib.Path(args.previous).read_text(encoding="utf-8"))
-    else:
-        mine = []
-    known = [{k: f.get(k) for k in ("id", "state", "severity", "file", "line", "title")}
-             for f in mine if f.get("state") in ("open", "dismissed")]
+        return {"ok": True, "empty": True}
 
     work = pathlib.Path(args.src) / WORKDIR
     work.mkdir(exist_ok=True)
@@ -163,36 +147,43 @@ def main() -> int:
                                     f"它的说明：{str(result.get('summary'))[:200]}")
 
     try:
-        result = agents.run(reviewer["cli"], prompt, args.src, schema, rv["timeout_seconds"], read_the_diff)
+        raw = agents.run(reviewer["cli"], prompt, args.src, schema, rv["timeout_seconds"], read_the_diff)
     except agents.AgentError as err:
-        print(f"::error::{label} 审查没跑完：{err}")
-        if gh:
-            gh.set_status(args.head, context, "error", "审查没跑完，请重跑这个检查", url)
-        return 1
+        return {"ok": False, "error": lib.redact(str(err), lib.env_secrets())}
 
-    new = normalize(result.get("findings"), rv["max_findings"])
-    verdicts = {p.get("id"): p for p in result.get("previous") or [] if isinstance(p, dict)}
+    open_ids = {f["id"] for f in known if f.get("state") == "open"}
+    verdicts = {p["id"]: {"status": p.get("status"), "note": str(p.get("note", "")).strip()}
+                for p in raw.get("previous") or [] if isinstance(p, dict) and p.get("id") in open_ids}
+    result = {"ok": True, "empty": False, "truncated": truncated,
+              "summary": str(raw.get("summary", "")).strip(),
+              "findings": normalize(raw.get("findings"), rv["max_findings"]),
+              "verdicts": verdicts,
+              "lines": {path: sorted(nums) for path, nums in lib.changed_lines(diff).items()}}
+    return lib.redact(result, lib.env_secrets())
+
+
+def phase_publish(gh: lib.GitHub, args, cfg: dict, result: dict | None) -> int:
+    label = cfg["reviewers"][args.reviewer]["label"]
+    context, url = lib.status_context(args.reviewer), lib.run_url()
+    if not result or not result.get("ok"):
+        print(f"::error::{label} 审查没跑完：{(result or {}).get('error', '没有拿到审查结果')}")
+        gh.set_status(args.head, context, "error", "审查没跑完，请重跑这个检查", url)
+        return 1
+    if result.get("empty"):
+        print("没有需要审查的改动。")
+        gh.set_status(args.head, context, "success", "没有需要审查的改动", url)
+        return 0
+
+    mine = [f for f in gh.load_findings(args.pr) if f.get("reviewer") == args.reviewer]
+    verdicts = result["verdicts"]
     fixed = [f for f in mine if f.get("state") == "open" and verdicts.get(f.get("id"), {}).get("status") == "fixed"]
     still = [f for f in mine if f.get("state") == "open" and f not in fixed]
-    summary = str(result.get("summary", "")).strip()
-    if truncated:
-        summary += "\n\n> diff 超过上限，只审查了前面一部分。建议把这个 PR 拆小。"
-
-    if args.dry_run:
-        after = ([{**f, "state": "fixed"} for f in fixed] + still
-                 + [f for f in mine if f.get("state") == "dismissed"]
-                 + [{"severity": f["severity"], "state": "open"} for f in new])
-        print(json.dumps({"reviewer": args.reviewer, "summary": summary,
-                          "previous_fixed": [f["id"] for f in fixed],
-                          "previous_still_present": [f["id"] for f in still],
-                          "new": [{**f, "anchor": lib.anchor(f, lines)} for f in new],
-                          "gate": lib.gate(after)}, ensure_ascii=False, indent=2))
-        return 0
+    lines = {path: set(nums) for path, nums in result["lines"].items()}
+    new = result["findings"]
 
     for f in fixed:
         gh.update_finding(f, state="fixed", fixed_sha=args.head)
-        note = str(verdicts[f["id"]].get("note", "")).strip()
-        gh.reply(args.pr, f["comment_id"], f"✅ {label} 复查：已修复。{note}")
+        gh.reply(args.pr, f["comment_id"], f"✅ {label} 复查：已修复。{verdicts[f['id']]['note']}")
         gh.resolve_thread(args.pr, f["node_id"])
     for f in new:
         marker = {"kind": "finding", "v": 1, "reviewer": args.reviewer, "id": finding_id(args.reviewer, args.head, f),
@@ -201,6 +192,9 @@ def main() -> int:
         post_finding(gh, args.pr, args.head, label, f, lines, marker)
 
     state, text = gh.refresh_gate(args.pr, args.head, args.reviewer, url)
+    summary = result["summary"]
+    if result.get("truncated"):
+        summary += "\n\n> diff 超过上限，只审查了前面一部分。建议把这个 PR 拆小。"
     verdict = "⛔ 拦截合并" if state == "failure" else "✅ 不拦截"
     body = (f"### {label} 审查：{verdict}\n\n{summary}\n\n"
             f"- 本次新报告 {len(new)} 条\n"
@@ -214,6 +208,63 @@ def main() -> int:
             fh.write(body + "\n")
     print(f"{context}: {state} · {text}")
     return 0
+
+
+def _load(path: pathlib.Path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("phase", nargs="?", choices=PHASES, help="不给时必须加 --dry-run")
+    ap.add_argument("--reviewer", required=True)
+    ap.add_argument("--head", required=True, help="PR head 的提交")
+    ap.add_argument("--src", help="被审查代码的检出目录（PR 的 head）。run 需要")
+    ap.add_argument("--base", help="目标分支的提交。run 需要")
+    ap.add_argument("--pr", type=int, help="PR 编号。prepare 和 publish 需要")
+    ap.add_argument("--work", help="三个步骤之间传文件的目录")
+    ap.add_argument("--dry-run", action="store_true", help="本地试跑：只跑审查并打印结果，不碰 GitHub")
+    ap.add_argument("--previous", help="--dry-run 时用的“之前报告过的问题”JSON 文件")
+    args = ap.parse_args()
+
+    cfg = lib.load_config()
+    if args.reviewer not in cfg["reviewers"]:
+        print(f"::error::config.toml 里没有审查位 {args.reviewer}")
+        return 2
+    work = pathlib.Path(args.work) if args.work else None
+    if args.phase and work is None:
+        ap.error("分步运行需要 --work")
+    if work:
+        work.mkdir(parents=True, exist_ok=True)
+
+    if args.phase == "prepare":
+        known = phase_prepare(lib.GitHub(), args)
+        (work / "known.json").write_text(json.dumps(known, ensure_ascii=False), encoding="utf-8")
+        return 0
+    if args.phase == "run":
+        result = phase_run(args, cfg, _load(work / "known.json") or [])
+        (work / "result.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        if not result["ok"]:
+            print(f"::error::审查没跑完：{result['error']}")
+        return 0 if result["ok"] else 1
+    if args.phase == "publish":
+        return phase_publish(lib.GitHub(), args, cfg, _load(work / "result.json"))
+
+    if not args.dry_run:
+        ap.error("要么给出步骤名（prepare / run / publish），要么加 --dry-run")
+    known = _load(pathlib.Path(args.previous)) if args.previous else []
+    result = phase_run(args, cfg, known or [])
+    if result.get("ok") and not result.get("empty"):
+        lines = {path: set(nums) for path, nums in result.pop("lines").items()}
+        after = [{**f, "state": "fixed"} if result["verdicts"].get(f["id"], {}).get("status") == "fixed" else f
+                 for f in known or []] + [{"severity": f["severity"], "state": "open"} for f in result["findings"]]
+        result["findings"] = [{**f, "anchor": lib.anchor(f, lines)} for f in result["findings"]]
+        result["gate"] = lib.gate(after)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result.get("ok") else 1
 
 
 if __name__ == "__main__":

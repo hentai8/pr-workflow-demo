@@ -180,6 +180,33 @@ def dismiss_reason(body: str) -> str | None:
     return rest.strip()
 
 
+# ---------------------------------------------------------------- 密钥不外泄
+
+SECRET_SUFFIXES = ("_TOKEN", "_API_KEY", "_BASE_URL")
+
+
+def env_secrets(environ: dict | None = None) -> list[str]:
+    """当前步骤环境变量里的密钥原文（按变量名后缀判断）。"""
+    source = os.environ if environ is None else environ
+    return [v for k, v in source.items() if k.endswith(SECRET_SUFFIXES) and len(v) >= 8]
+
+
+def redact(value, hidden: list[str]):
+    """把模型输出里出现的密钥原文换掉。
+
+    模型的输出会发成评论或 PR 正文，不能让被注入的提示词把密钥带出去。
+    """
+    if isinstance(value, str):
+        for secret in hidden:
+            value = value.replace(secret, "[已隐去]")
+        return value
+    if isinstance(value, list):
+        return [redact(v, hidden) for v in value]
+    if isinstance(value, dict):
+        return {k: redact(v, hidden) for k, v in value.items()}
+    return value
+
+
 # ---------------------------------------------------------------- git
 
 def git(*args: str, cwd: str | os.PathLike | None = None, check: bool = True) -> str:

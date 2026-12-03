@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """发布 PR 机器人。
 
-  sync    某条晋升分支有新提交时运行：
-          1. 它比下一级多了内容 → 开或更新发布 PR（例如 develop → pre-release），写变更摘要；
-          2. 它有上一级没有的内容（热修复之后）→ 开回合并 PR（例如 main → pre-release）。
+  plan    （没有 GitHub 令牌）某条晋升分支有新提交时，算出要做什么，并让 AI 写好变更摘要：
+          1. 它比下一级多了内容 → 需要开或更新发布 PR（例如 develop → pre-release）；
+          2. 它有上一级没有的内容（热修复之后）→ 需要开回合并 PR（例如 main → pre-release）。
+          结果写成一个 JSON 文件。
+  apply   （有 GitHub 令牌）读这个文件，去开或更新 PR、写状态。
+  sync    两步连着做，只用于本地试跑（--dry-run）。
   hotfix  热修复 PR 打开时运行：它直接进生产分支，没有发布摘要，给它补上对应的状态。
 
+分成 plan 和 apply 的原因和 review.py 一样：AI 读的是仓库内容，运行它的那一步不放 GitHub 令牌。
+
 机器人用 GITHUB_TOKEN 开的 PR 不会正常触发 pull_request 工作流，
-所以发布 PR 需要的状态（release/summary 等）由这里直接写到提交上。
+所以发布 PR 需要的状态（release/summary 等）由 apply 直接写到提交上。
 """
 from __future__ import annotations
 
@@ -153,16 +158,11 @@ def upsert_pr(gh: lib.GitHub, head: str, base: str, title: str, body: str) -> di
     return gh.request("POST", gh.r("/pulls"), {"title": title, "head": head, "base": base, "body": body})
 
 
-def release(gh: lib.GitHub | None, src: str, source: str, target: str, cfg: dict) -> None:
+def plan_release(src: str, source: str, target: str, cfg: dict) -> dict | None:
     if same_tree(src, source, target):
         print(f"{source} 和 {target} 内容相同，没有可发布的改动。")
-        return
+        return None
     facts = collect(src, source, target, cfg)
-    head = lib.git("rev-parse", ref(source), cwd=src).strip()
-    url = lib.run_url()
-    if gh:
-        gh.set_status(head, SUMMARY_CONTEXT, "pending", "正在生成发布摘要", url)
-
     work = pathlib.Path(src) / WORKDIR
     work.mkdir(exist_ok=True)
     (work / "release.json").write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -173,37 +173,48 @@ def release(gh: lib.GitHub | None, src: str, source: str, target: str, cfg: dict
     prompt = (lib.ROOT / "prompts" / "summary.md").read_text(encoding="utf-8")
     prompt = prompt.replace("@@SOURCE@@", source).replace("@@TARGET@@", target)
     schema = json.loads((lib.ROOT / "schema" / "summary.json").read_text(encoding="utf-8"))
-    # 摘要由第一个审查位的模型来写。
-    writer = next(iter(cfg["reviewers"].values()))
+    writer = cfg["reviewers"][cfg["release"]["summary_writer"]]
     ai = None
     try:
-        ai = agents.run(writer["cli"], prompt, src, schema, cfg["review"]["timeout_seconds"])
+        ai = lib.redact(agents.run(writer["cli"], prompt, src, schema, cfg["review"]["timeout_seconds"]),
+                        lib.env_secrets())
     except agents.AgentError as err:
-        print(f"::error::发布摘要没有生成：{err}")
-
-    dispositions = ai_dispositions(gh, facts) if gh else []
-    body = render(facts, ai, dispositions, cfg)
-    n = len(facts["commits"])
-    title = f"发布：{source} → {target}（{n} 个改动）"
-    if not gh:
-        print(title + "\n\n" + body)
-        return
-    pr = upsert_pr(gh, source, target, title, body)
-    risky = sum(len(v) for v in facts["high_risk"].values())
-    if ai:
-        gh.set_status(head, SUMMARY_CONTEXT, "success", f"摘要已生成 · {n} 个改动 · 高危路径 {risky} 处", pr["html_url"])
-    else:
-        gh.set_status(head, SUMMARY_CONTEXT, "error", "AI 概述生成失败，请重跑“发布 PR”工作流", url)
-    print(f"发布 PR：{pr['html_url']}")
+        print(f"::error::发布摘要没有生成：{lib.redact(str(err), lib.env_secrets())}")
+    return {"source": source, "target": target, "head": lib.git("rev-parse", ref(source), cwd=src).strip(),
+            "facts": facts, "ai": ai}
 
 
-def backmerge(gh: lib.GitHub | None, src: str, upper: str, lower: str, cfg: dict) -> None:
-    """upper 是更靠近生产的分支。它有 lower 没有的内容时（热修复之后），开 PR 合回去。"""
+def plan_backmerge(src: str, upper: str, lower: str) -> dict | None:
+    """upper 是更靠近生产的分支。它有 lower 没有的内容时（热修复之后），需要开 PR 合回去。"""
     if not merge_changes_target(src, upper, lower):
         print(f"{lower} 已经包含 {upper} 的全部内容，不需要回合并。")
-        return
-    title = f"回合并：{upper} → {lower}"
-    body = "\n".join([
+        return None
+    return {"upper": upper, "lower": lower, "head": lib.git("rev-parse", ref(upper), cwd=src).strip()}
+
+
+def make_plan(src: str, branch: str, cfg: dict) -> dict:
+    branches = cfg["flow"]["branches"]
+    plan = {"branch": branch, "backmerge": None, "release": None}
+    if branch not in branches:
+        print(f"{branch!r} 不是晋升分支，跳过。")
+        return plan
+    i = branches.index(branch)
+    if i > 0:
+        plan["backmerge"] = plan_backmerge(src, branch, branches[i - 1])
+    if i + 1 < len(branches):
+        plan["release"] = plan_release(src, branch, branches[i + 1], cfg)
+    return plan
+
+
+def release_text(plan: dict, dispositions: list[dict], cfg: dict) -> tuple[str, str]:
+    n = len(plan["facts"]["commits"])
+    return (f"发布：{plan['source']} → {plan['target']}（{n} 个改动）",
+            render(plan["facts"], plan["ai"], dispositions, cfg))
+
+
+def backmerge_text(plan: dict) -> tuple[str, str]:
+    upper, lower = plan["upper"], plan["lower"]
+    return f"回合并：{upper} → {lower}", "\n".join([
         f"`{upper}` 上有 `{lower}` 没有的内容，通常是热修复。把它合回来，否则下一次发布会把这个修复冲掉。",
         "",
         "合并方式请选 **Create a merge commit**，不要 squash。",
@@ -211,46 +222,63 @@ def backmerge(gh: lib.GitHub | None, src: str, upper: str, lower: str, cfg: dict
         "这些改动在进入上游分支时已经过检查，这里不再重复 AI 审查。有冲突的话，在本地解决后推到一个新分支再开 PR。",
         lib.make_marker({"kind": "backmerge", "source": upper, "target": lower}),
     ])
-    if not gh:
-        print(title + "\n\n" + body)
-        return
-    pr = upsert_pr(gh, upper, lower, title, body)
-    head = lib.git("rev-parse", ref(upper), cwd=src).strip()
-    note = "回合并：改动已在上游分支检查过"
-    first = cfg["flow"]["branches"][0]
-    contexts = [lib.status_context(r) for r in cfg["reviewers"]] if lower == first else [SUMMARY_CONTEXT]
-    for context in contexts:
-        gh.set_status(head, context, "success", note, pr["html_url"])
-    print(f"回合并 PR：{pr['html_url']}")
+
+
+def apply_plan(gh: lib.GitHub, plan: dict, cfg: dict) -> None:
+    url = lib.run_url()
+    back = plan.get("backmerge")
+    if back:
+        title, body = backmerge_text(back)
+        pr = upsert_pr(gh, back["upper"], back["lower"], title, body)
+        first = cfg["flow"]["branches"][0]
+        contexts = [lib.status_context(r) for r in cfg["reviewers"]] if back["lower"] == first else [SUMMARY_CONTEXT]
+        for context in contexts:
+            gh.set_status(back["head"], context, "success", "回合并：改动已在上游分支检查过", pr["html_url"])
+        print(f"回合并 PR：{pr['html_url']}")
+    rel = plan.get("release")
+    if rel:
+        title, body = release_text(rel, ai_dispositions(gh, rel["facts"]), cfg)
+        pr = upsert_pr(gh, rel["source"], rel["target"], title, body)
+        risky = sum(len(v) for v in rel["facts"]["high_risk"].values())
+        n = len(rel["facts"]["commits"])
+        if rel["ai"]:
+            gh.set_status(rel["head"], SUMMARY_CONTEXT, "success",
+                          f"摘要已生成 · {n} 个改动 · 高危路径 {risky} 处", pr["html_url"])
+        else:
+            gh.set_status(rel["head"], SUMMARY_CONTEXT, "error", "AI 概述生成失败，请重跑“发布 PR”工作流", url)
+        print(f"发布 PR：{pr['html_url']}")
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("command", choices=["sync", "hotfix"])
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["plan", "apply", "sync", "hotfix"])
     ap.add_argument("--src", default=".", help="仓库检出目录，需要完整历史和所有晋升分支")
-    ap.add_argument("--branch", help="sync：发生推送的分支。默认取 GITHUB_REF_NAME")
+    ap.add_argument("--branch", help="发生推送的分支。默认取 GITHUB_REF_NAME")
+    ap.add_argument("--plan", help="plan 写出、apply 读入的文件")
     ap.add_argument("--sha", help="hotfix：PR head 的提交")
-    ap.add_argument("--dry-run", action="store_true", help="只打印要做的事，不碰 GitHub")
+    ap.add_argument("--dry-run", action="store_true", help="sync：只打印要做的事，不碰 GitHub")
     args = ap.parse_args()
     cfg = lib.load_config()
-    gh = None if args.dry_run else lib.GitHub()
-    branches = cfg["flow"]["branches"]
 
     if args.command == "hotfix":
-        if gh:
-            gh.set_status(args.sha, SUMMARY_CONTEXT, "success", "热修复：说明见 PR 描述", lib.run_url())
+        lib.GitHub().set_status(args.sha, SUMMARY_CONTEXT, "success", "热修复：说明见 PR 描述", lib.run_url())
         print("已为热修复 PR 写入 release/summary。")
         return 0
-
-    branch = args.branch or os.environ.get("GITHUB_REF_NAME", "")
-    if branch not in branches:
-        print(f"{branch!r} 不是晋升分支，跳过。")
+    if args.command == "apply":
+        apply_plan(lib.GitHub(), json.loads(pathlib.Path(args.plan).read_text(encoding="utf-8")), cfg)
         return 0
-    i = branches.index(branch)
-    if i > 0:
-        backmerge(gh, args.src, branch, branches[i - 1], cfg)
-    if i + 1 < len(branches):
-        release(gh, args.src, branch, branches[i + 1], cfg)
+
+    plan = make_plan(args.src, args.branch or os.environ.get("GITHUB_REF_NAME", ""), cfg)
+    if args.command == "plan":
+        pathlib.Path(args.plan).write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+        return 0
+    if args.dry_run:
+        if plan["backmerge"]:
+            print("\n\n".join(backmerge_text(plan["backmerge"])))
+        if plan["release"]:
+            print("\n\n".join(release_text(plan["release"], [], cfg)))
+        return 0
+    apply_plan(lib.GitHub(), plan, cfg)
     return 0
 
 
