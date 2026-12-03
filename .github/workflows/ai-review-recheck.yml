@@ -1,0 +1,28 @@
+# 作者以外的成员在 AI 报告的问题下回复 `/false-positive 理由`，确认它是误报。
+# 机器人改写那条问题的状态、留下记录，并重算对应的门禁状态。
+name: AI 审查 · 误报确认
+
+on:
+  pull_request_review_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+jobs:
+  recheck:
+    name: 处理 /false-positive
+    if: startsWith(github.event.comment.body, '/false-positive')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 检出流程脚本（目标分支上的版本）
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/prflow
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/prflow/recheck.py

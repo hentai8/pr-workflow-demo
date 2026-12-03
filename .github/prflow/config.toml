@@ -1,0 +1,42 @@
+# prflow 配置。搬到别的仓库时，通常只需要改这个文件。
+
+[flow]
+# 晋升顺序：功能 PR 进第一个分支，发布 PR 逐级向后推。
+# 生产分支叫 master 的仓库，把最后一项改成 "master"，并同步修改 .github/workflows 和 .github/rulesets 里的分支名。
+branches = ["develop", "pre-release", "main"]
+hotfix_prefix = "hotfix/"
+
+[review]
+# 每个审查员单次最多报告多少条，防止刷屏。
+max_findings = 8
+# diff 超过这个大小就截断，并在总评里说明。
+max_diff_bytes = 200000
+# 单个审查员的超时（秒）。超时算“没跑完”，状态为 error，需要重跑。
+timeout_seconds = 600
+# 不送审的文件。
+exclude = ["go.sum", "vendor/**", "**/*.pb.go", "**/package-lock.json", "**/yarn.lock", "**/pnpm-lock.yaml"]
+
+# 两个审查位。key 就是状态检查的后缀：ai-review/claude、ai-review/codex。
+# 接口地址、模型名、密钥都不写在这里：地址和密钥是仓库 Secret，模型名是仓库变量（见 README）。
+[reviewers.claude]
+label = "Claude"
+cli = "claude"
+cli_package = "@anthropic-ai/claude-code@2.1.226"
+
+[reviewers.codex]
+label = "Codex"
+cli = "codex"
+cli_package = "@openai/codex@0.142.0"
+
+[release]
+# 发布摘要里单独列出的高危路径。只做提示，不额外要求审批。
+[release.high_risk_paths]
+"打款" = ["internal/payout/**"]
+"数据库迁移" = ["migrations/**"]
+"流水线与规则" = [".github/**"]
+
+# 发布摘要里“配置与迁移”一节关注的路径。
+[release.watch_paths]
+"迁移" = ["migrations/**"]
+"配置" = ["config/**", "**/*.yaml", "**/*.yml", "**/*.toml", "Dockerfile", "Makefile"]
+"依赖" = ["go.mod", "package.json"]

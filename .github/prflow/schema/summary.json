@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["overview", "changes", "attention"],
+  "properties": {
+    "overview": {"type": "string"},
+    "changes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "note"],
+        "properties": {
+          "title": {"type": "string"},
+          "note": {"type": "string"}
+        }
+      }
+    },
+    "attention": {"type": "string"}
+  }
+}

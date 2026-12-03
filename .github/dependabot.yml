@@ -1,0 +1,27 @@
+# 每周一把依赖更新归成组：补丁级一个 PR（门禁通过后自动合并），其余一个 PR（等人看）。
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: chore
+    groups:
+      patch:
+        update-types: [patch]
+      minor-and-major:
+        update-types: [minor, major]
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: chore
+    groups:
+      actions:
+        patterns: ["*"]

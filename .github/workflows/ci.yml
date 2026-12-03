@@ -1,0 +1,49 @@
+# 门禁：ci/unit-tests
+#
+# 结果写成提交状态，而不是只靠任务本身的成败。原因：机器人开的发布 PR 不会正常触发
+# pull_request 工作流，但它的 head 就是分支的最新提交，这个提交在 push 时已经测过，
+# 状态挂在提交上，发布 PR 直接就能看到。
+name: 单元测试
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, pre-release, main]
+
+permissions:
+  contents: read
+  statuses: write
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    name: 单元测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: 标记为进行中
+        run: >
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA"
+          -f state=pending -f context=ci/unit-tests -f description=测试中 -f target_url="$RUN_URL"
+      - name: 跑单元测试
+        run: make test
+      - name: 写入门禁状态
+        if: ${{ !cancelled() }}
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          if [ "$RESULT" = "success" ]; then state=success; text=通过; else state=failure; text=未通过; fi
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f state="$state" -f context=ci/unit-tests -f description="$text" -f target_url="$RUN_URL"

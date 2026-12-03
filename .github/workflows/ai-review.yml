@@ -1,0 +1,85 @@
+# 门禁：ai-review/claude、ai-review/codex
+#
+# 每个审查位独立运行、独立出状态。流程脚本取自目标分支，被审查的代码取自 PR：
+# 这样 PR 里即使改了审查脚本或提示词，也要等合并之后才生效。
+name: AI 审查
+
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: ${{ matrix.reviewer }}
+    # 功能 PR（进 develop）和热修复 PR（hotfix/* 进 main）要审。发布 PR 和回合并 PR 不重复审。
+    if: >-
+      !github.event.pull_request.draft && (
+        (github.base_ref == 'develop' && github.head_ref != 'pre-release' && github.head_ref != 'main') ||
+        (github.base_ref == 'main' && startsWith(github.head_ref, 'hotfix/')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        reviewer: [claude, codex]
+    steps:
+      - name: 检出流程脚本（目标分支上的版本）
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: tooling
+          sparse-checkout: .github/prflow
+      - name: 检出被审查的代码
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: src
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: 安装审查用的命令行工具
+        env:
+          REVIEWER: ${{ matrix.reviewer }}
+        run: |
+          pkg=$(python3 -c "import os,tomllib;print(tomllib.load(open('tooling/.github/prflow/config.toml','rb'))['reviewers'][os.environ['REVIEWER']]['cli_package'])")
+          npm install --global "$pkg"
+      - name: 审查并写入门禁状态
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLAUDE_REVIEW_TOKEN: ${{ secrets.CLAUDE_REVIEW_TOKEN }}
+          CLAUDE_REVIEW_BASE_URL: ${{ secrets.CLAUDE_REVIEW_BASE_URL }}
+          CLAUDE_REVIEW_MODEL: ${{ vars.CLAUDE_REVIEW_MODEL }}
+          CODEX_REVIEW_TOKEN: ${{ secrets.CODEX_REVIEW_TOKEN }}
+          CODEX_REVIEW_BASE_URL: ${{ secrets.CODEX_REVIEW_BASE_URL }}
+          CODEX_REVIEW_MODEL: ${{ vars.CODEX_REVIEW_MODEL }}
+        run: >
+          python3 tooling/.github/prflow/review.py
+          --reviewer "${{ matrix.reviewer }}" --src src
+          --pr "${{ github.event.pull_request.number }}"
+          --base "${{ github.event.pull_request.base.sha }}"
+          --head "${{ github.event.pull_request.head.sha }}"
+
+  hotfix-summary:
+    name: 热修复 · 补发布摘要状态
+    # 热修复直接进 main，没有机器人写的发布摘要。main 的规则要求 release/summary，这里补上。
+    if: github.base_ref == 'main' && startsWith(github.head_ref, 'hotfix/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: .github/prflow
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/prflow/release.py hotfix --sha "${{ github.event.pull_request.head.sha }}"

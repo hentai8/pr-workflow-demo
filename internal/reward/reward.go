@@ -1,0 +1,51 @@
+// Package reward 计算质押奖励在委托人与运营方之间的分配。
+package reward
+
+import (
+	"errors"
+
+	"github.com/shopspring/decimal"
+)
+
+// BpsDenominator 是基点的分母：10000 基点 = 100%。
+const BpsDenominator = 10000
+
+// ErrInvalidCommission 表示佣金基点不在 [0, 10000] 内。
+var ErrInvalidCommission = errors.New("reward: commission bps out of range")
+
+// ErrNegativeAmount 表示奖励金额为负。
+var ErrNegativeAmount = errors.New("reward: negative amount")
+
+// Split 把一笔奖励按佣金基点拆成运营方佣金与委托人所得。
+//
+// 佣金向下取整到最小单位，余数全部归委托人，保证两部分之和恒等于 total。
+func Split(total decimal.Decimal, commissionBps int64) (commission, delegator decimal.Decimal, err error) {
+	if total.IsNegative() {
+		return decimal.Zero, decimal.Zero, ErrNegativeAmount
+	}
+	if commissionBps < 0 || commissionBps > BpsDenominator {
+		return decimal.Zero, decimal.Zero, ErrInvalidCommission
+	}
+	commission = total.Mul(decimal.NewFromInt(commissionBps)).
+		DivRound(decimal.NewFromInt(BpsDenominator), 0).
+		Truncate(0)
+	if commission.GreaterThan(total) {
+		commission = total
+	}
+	// DivRound 四舍五入，可能比向下取整多 1，这里纠正回来。
+	if commission.Mul(decimal.NewFromInt(BpsDenominator)).GreaterThan(total.Mul(decimal.NewFromInt(commissionBps))) {
+		commission = commission.Sub(decimal.NewFromInt(1))
+	}
+	return commission, total.Sub(commission), nil
+}
+
+// APR 用一个周期的奖励估算年化收益率（小数，0.05 表示 5%）。
+func APR(periodReward, staked decimal.Decimal, periodsPerYear int64) (decimal.Decimal, error) {
+	if staked.Sign() <= 0 {
+		return decimal.Zero, errors.New("reward: staked must be positive")
+	}
+	if periodsPerYear <= 0 {
+		return decimal.Zero, errors.New("reward: periodsPerYear must be positive")
+	}
+	return periodReward.Mul(decimal.NewFromInt(periodsPerYear)).DivRound(staked, 8), nil
+}

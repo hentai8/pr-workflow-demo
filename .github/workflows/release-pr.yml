@@ -1,0 +1,50 @@
+# 门禁：release/summary
+#
+# 晋升分支有新提交时：
+#   - 它比下一级多了内容 → 开或更新发布 PR，写变更摘要；
+#   - 它有上一级没有的内容（热修复之后）→ 开回合并 PR。
+# 也可以在 Actions 页面手动运行，用来重新生成摘要。
+name: 发布 PR
+
+on:
+  push:
+    branches: [develop, pre-release, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+
+concurrency:
+  group: release-pr-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: 开或更新发布 PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: 取回全部晋升分支
+        run: git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: 安装写摘要用的命令行工具
+        run: |
+          pkg=$(python3 -c "import tomllib;print(next(iter(tomllib.load(open('.github/prflow/config.toml','rb'))['reviewers'].values()))['cli_package'])")
+          npm install --global "$pkg"
+      - name: 同步发布 PR 与回合并 PR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLAUDE_REVIEW_TOKEN: ${{ secrets.CLAUDE_REVIEW_TOKEN }}
+          CLAUDE_REVIEW_BASE_URL: ${{ secrets.CLAUDE_REVIEW_BASE_URL }}
+          CLAUDE_REVIEW_MODEL: ${{ vars.CLAUDE_REVIEW_MODEL }}
+          CODEX_REVIEW_TOKEN: ${{ secrets.CODEX_REVIEW_TOKEN }}
+          CODEX_REVIEW_BASE_URL: ${{ secrets.CODEX_REVIEW_BASE_URL }}
+          CODEX_REVIEW_MODEL: ${{ vars.CODEX_REVIEW_MODEL }}
+        run: python3 .github/prflow/release.py sync --src .
