@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import agents  # noqa: E402
 import lib  # noqa: E402
 import release  # noqa: E402
 import review  # noqa: E402
@@ -146,6 +147,18 @@ class MatchTest(unittest.TestCase):
         self.assertTrue(lib.match_any("app.yaml", ["**/*.yaml"]))
         self.assertTrue(lib.match_any("go.mod", ["go.mod"]))
         self.assertFalse(lib.match_any("docs/go.mod.md", ["go.mod"]))
+
+
+class ChildEnvTest(unittest.TestCase):
+    ENV = {"PATH": "/bin", "GITHUB_TOKEN": "t", "GH_TOKEN": "t", "CLAUDECODE": "1",
+           "CLAUDE_REVIEW_TOKEN": "a", "CLAUDE_REVIEW_BASE_URL": "u",
+           "CODEX_REVIEW_TOKEN": "b", "CODEX_REVIEW_MODEL": "m"}
+
+    def test_reviewer_never_sees_github_token_or_the_other_reviewers_secret(self):
+        claude = agents.child_env("claude", self.ENV)
+        self.assertEqual(sorted(claude), ["CLAUDE_REVIEW_BASE_URL", "CLAUDE_REVIEW_TOKEN", "PATH"])
+        codex = agents.child_env("codex", self.ENV)
+        self.assertEqual(sorted(codex), ["CODEX_REVIEW_MODEL", "CODEX_REVIEW_TOKEN", "PATH"])
 
 
 class NormalizeTest(unittest.TestCase):

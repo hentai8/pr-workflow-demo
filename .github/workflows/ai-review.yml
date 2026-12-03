@@ -9,10 +9,7 @@ on:
     branches: [develop, main]
     types: [opened, synchronize, reopened, ready_for_review]
 
-permissions:
-  contents: read
-  pull-requests: write
-  statuses: write
+permissions: {}
 
 concurrency:
   group: ai-review-${{ github.event.pull_request.number }}
@@ -28,6 +25,12 @@ jobs:
         (github.base_ref == 'main' && startsWith(github.head_ref, 'hotfix/')))
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      # GitHub 只允许带“内容写权限”的令牌把评论对话标为已解决。这个令牌只给流程脚本用，
+      # 不会传给审查用的命令行工具（见 .github/prflow/agents.py）。
+      contents: write
+      pull-requests: write
+      statuses: write
     strategy:
       fail-fast: false
       matrix:
@@ -75,6 +78,9 @@ jobs:
     # 热修复直接进 main，没有机器人写的发布摘要。main 的规则要求 release/summary，这里补上。
     if: github.base_ref == 'main' && startsWith(github.head_ref, 'hotfix/')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
     steps:
       - uses: actions/checkout@v7
         with:
