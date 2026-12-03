@@ -24,7 +24,8 @@ jobs:
         (github.base_ref == 'develop' && github.head_ref != 'pre-release' && github.head_ref != 'main') ||
         (github.base_ref == 'main' && startsWith(github.head_ref, 'hotfix/')))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 要大于 config.toml 里 timeout_seconds 的两倍（失败会重试一次）。
+    timeout-minutes: 70
     permissions:
       # GitHub 只允许带“内容写权限”的令牌把评论对话标为已解决。
       # 这个令牌只传给“准备”和“发布”两步，运行审查员的那一步拿不到它。
