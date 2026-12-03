@@ -66,3 +66,12 @@ func TestAPR(t *testing.T) {
 		t.Fatalf("want ErrNegativeAmount for a negative reward, got %v", err)
 	}
 }
+
+func TestPerValidator(t *testing.T) {
+	if got := PerValidator(d("100"), 3); !got.Equal(d("33")) {
+		t.Fatalf("got %s, want 33", got)
+	}
+	if got := PerValidator(d("2"), 5); !got.Equal(d("0")) {
+		t.Fatalf("got %s, want 0", got)
+	}
+}
