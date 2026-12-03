@@ -11,8 +11,9 @@ hotfix_prefix = "hotfix/"
 max_findings = 8
 # diff 超过这个大小就截断，并在总评里说明。
 max_diff_bytes = 200000
-# 单个审查员的超时（秒）。超时算“没跑完”，状态为 error，需要重跑。
-timeout_seconds = 600
+# 审查员单次运行的超时（秒）。超时算“没跑完”，状态为 error，需要重跑。
+# 失败会自动再试一次，所以最坏情况是这个数的两倍；工作流里的 timeout-minutes 要比它大。
+timeout_seconds = 1800
 # 不送审的文件。
 exclude = ["go.sum", "vendor/**", "**/*.pb.go", "**/package-lock.json", "**/yarn.lock", "**/pnpm-lock.yaml"]
 

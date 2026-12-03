@@ -2,6 +2,7 @@
 #
 # 每个审查位独立运行、独立出状态。流程脚本取自目标分支，被审查的代码取自 PR：
 # 这样 PR 里即使改了审查脚本或提示词，也要等合并之后才生效。
+# 取的是目标分支当前的最新版本，不是事件里记录的 base.sha（那个可能是 PR 上次更新时的旧提交）。
 name: AI 审查
 
 on:
@@ -24,7 +25,8 @@ jobs:
         (github.base_ref == 'develop' && github.head_ref != 'pre-release' && github.head_ref != 'main') ||
         (github.base_ref == 'main' && startsWith(github.head_ref, 'hotfix/')))
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # 要大于 config.toml 里 timeout_seconds 的两倍（失败会重试一次）。
+    timeout-minutes: 70
     permissions:
       # GitHub 只允许带“内容写权限”的令牌把评论对话标为已解决。
       # 这个令牌只传给“准备”和“发布”两步，运行审查员的那一步拿不到它。
@@ -44,7 +46,7 @@ jobs:
       - name: 检出流程脚本（目标分支上的版本）
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.ref }}
           path: tooling
           sparse-checkout: .github/prflow
           persist-credentials: false
@@ -102,7 +104,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: ${{ github.event.pull_request.base.ref }}
           sparse-checkout: .github/prflow
           persist-credentials: false
       - env:
