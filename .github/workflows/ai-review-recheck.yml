@@ -7,7 +7,8 @@ on:
     types: [created]
 
 permissions:
-  contents: read
+  # 内容写权限用来在确认误报后把那条对话标为已解决。
+  contents: write
   pull-requests: write
   statuses: write
 
@@ -23,6 +24,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/prflow
+          persist-credentials: false
       - env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/prflow/recheck.py
