@@ -24,6 +24,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/prflow
+          persist-credentials: false
       - env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/prflow/recheck.py

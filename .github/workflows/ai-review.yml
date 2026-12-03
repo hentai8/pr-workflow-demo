@@ -42,12 +42,15 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: tooling
           sparse-checkout: .github/prflow
+          persist-credentials: false
       - name: 检出被审查的代码
         uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: src
           fetch-depth: 0
+          # 不把令牌留在检出目录里：后面的步骤会让审查工具读这个目录。
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -86,6 +89,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           sparse-checkout: .github/prflow
+          persist-credentials: false
       - env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 .github/prflow/release.py hotfix --sha "${{ github.event.pull_request.head.sha }}"
