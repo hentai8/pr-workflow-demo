@@ -64,7 +64,11 @@ jobs:
       - name: 安装审查用的命令行工具
         run: |
           pkg=$(python3 -c "import os,tomllib;print(tomllib.load(open('tooling/.github/prflow/config.toml','rb'))['reviewers'][os.environ['REVIEWER']]['cli_package'])")
-          npm install --global "$pkg"
+          if [ -n "$pkg" ]; then
+            npm install --global "$pkg"
+          else
+            echo "这个审查位直接调用接口，不需要命令行工具。"
+          fi
       # 审查分三步跑。审查员读的是 PR 里的内容，要当作不可信输入：
       # 让它运行的那一步（中间一步）里没有 GitHub 令牌，只有它自己那个接口的密钥。
       - name: 准备：标记进行中，取回之前报过的问题

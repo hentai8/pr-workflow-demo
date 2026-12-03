@@ -180,6 +180,33 @@ def dismiss_reason(body: str) -> str | None:
     return rest.strip()
 
 
+# ---------------------------------------------------------------- 中间文件目录
+
+WORKDIR = ".prflow-review"
+# 流程自己往这个目录里写的文件。附给模型时只认这几个名字。
+WORK_FILES = ("diff.patch", "previous.json", "release.json", "release.diff")
+
+
+class UnsafeWorkdir(RuntimeError):
+    pass
+
+
+def workdir(src: str | os.PathLike) -> pathlib.Path:
+    """被审查代码目录下放中间文件的地方。
+
+    这个目录在被检出的 PR 代码里，PR 可以把同名路径提交成指向仓库外的符号链接，
+    让流程把文件写到别处、再把别处的文件读回来发给模型。所以它必须是一个真实目录。
+    """
+    work = pathlib.Path(src) / WORKDIR
+    if work.is_symlink() or (work.exists() and not work.is_dir()):
+        raise UnsafeWorkdir(f"{WORKDIR} 在这个 PR 里不是普通目录（可能是符号链接），拒绝运行。")
+    work.mkdir(exist_ok=True)
+    for name in WORK_FILES:
+        if (work / name).is_symlink():
+            raise UnsafeWorkdir(f"{WORKDIR}/{name} 是符号链接，拒绝运行。")
+    return work
+
+
 # ---------------------------------------------------------------- 密钥不外泄
 
 SECRET_SUFFIXES = ("_TOKEN", "_API_KEY", "_BASE_URL")
