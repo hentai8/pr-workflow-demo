@@ -7,13 +7,17 @@ updates:
     schedule:
       interval: weekly
       day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
     open-pull-requests-limit: 3
     commit-message:
       prefix: chore
     groups:
       patch:
+        patterns: ["*"]
         update-types: [patch]
       minor-and-major:
+        patterns: ["*"]
         update-types: [minor, major]
   - package-ecosystem: github-actions
     directory: /
@@ -21,6 +25,8 @@ updates:
     schedule:
       interval: weekly
       day: monday
+      time: "09:00"
+      timezone: Asia/Shanghai
     commit-message:
       prefix: chore
     groups:

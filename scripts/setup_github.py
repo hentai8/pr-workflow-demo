@@ -90,6 +90,16 @@ def repo_settings(repo: str, default_branch: str):
               " Workflow permissions → Allow GitHub Actions to create and approve pull requests。打开后重跑本脚本。")
 
 
+def dependency_graph(repo: str):
+    step("开启依赖图和依赖告警（Dependabot 的前提，没开的话它不会运行）")
+    try:
+        gh("api", "-X", "PUT", f"repos/{repo}/vulnerability-alerts", write=True)
+    except ApiError as err:
+        # 不让它中断后面的步骤：分支规则比 Dependabot 重要。
+        print(f"   !! 没能开启（{err}）。\n      其余设置照常继续。之后在仓库设置的安全相关页面里手动打开 Dependency graph，"
+              "Dependabot 才会运行。")
+
+
 def endpoints(repo: str, args):
     """接口地址存成 Secret（公开仓库的日志会自动打码），模型名存成变量。两者都不是密钥。"""
     for name in ("CLAUDE_REVIEW_BASE_URL", "CODEX_REVIEW_BASE_URL"):
@@ -148,6 +158,7 @@ def main() -> int:
         branches = tomllib.loads((ROOT / ".github/prflow/config.toml").read_text(encoding="utf-8"))["flow"]["branches"]
         ensure_branches(args.repo, branches)
         repo_settings(args.repo, branches[0])
+        dependency_graph(args.repo)
         endpoints(args.repo, args)
         add_members(args.repo, [m.strip() for m in args.members.split(",") if m.strip()])
         # 规则放在最后：前面的步骤里有需要直接创建分支的操作。

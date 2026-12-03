@@ -11,17 +11,24 @@ hotfix_prefix = "hotfix/"
 max_findings = 8
 # diff 超过这个大小就截断，并在总评里说明。
 max_diff_bytes = 200000
-# 单个审查员的超时（秒）。超时算“没跑完”，状态为 error，需要重跑。
-timeout_seconds = 600
+# 审查员单次运行的超时（秒）。超时算“没跑完”，状态为 error，需要重跑。
+# 失败会自动再试一次，所以最坏情况是这个数的两倍；工作流里的 timeout-minutes 要比它大。
+timeout_seconds = 1800
 # 不送审的文件。
 exclude = ["go.sum", "vendor/**", "**/*.pb.go", "**/package-lock.json", "**/yarn.lock", "**/pnpm-lock.yaml"]
 
 # 两个审查位。key 就是状态检查的后缀：ai-review/claude、ai-review/codex。
 # 接口地址、模型名、密钥都不写在这里：地址和密钥是仓库 Secret，模型名是仓库变量（见 README）。
+#
+# cli 决定这个审查位怎么运行（详见 agents.py 开头）：
+#   "claude" / "codex"  无交互运行对应的命令行工具，能自己读仓库找上下文，但慢（几分钟到十几分钟）。
+#   "messages"          直接调用 Anthropic Messages 兼容接口，一次请求出结果（约一分钟）。
+#                       只看得到 diff 和被改动文件的内容。用 CLAUDE_REVIEW_* 这一组配置，不需要 cli_package。
 [reviewers.claude]
 label = "Claude"
-cli = "claude"
-cli_package = "@anthropic-ai/claude-code@2.1.226"
+cli = "messages"
+cli_package = ""
+# 换回 Claude Code 命令行：cli = "claude"，cli_package = "@anthropic-ai/claude-code@2.1.226"
 
 [reviewers.codex]
 label = "Codex"

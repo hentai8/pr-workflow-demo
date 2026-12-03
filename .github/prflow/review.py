@@ -25,8 +25,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import agents  # noqa: E402
 import lib  # noqa: E402
 
-WORKDIR = ".prflow-review"
-
 FOOTER_CRITICAL = ("这一条会拦截合并。改掉后推送，AI 会自动复查。"
                    "如果是误报，请**作者以外的成员**在这条下面回复 `/false-positive 理由`。")
 FOOTER_OTHER = "这一条不拦截合并，但需要处理：改掉，或回复理由后点 **Resolve conversation**。"
@@ -129,8 +127,10 @@ def phase_run(args, cfg: dict, known: list[dict]) -> dict:
     if not diff.strip():
         return {"ok": True, "empty": True}
 
-    work = pathlib.Path(args.src) / WORKDIR
-    work.mkdir(exist_ok=True)
+    try:
+        work = lib.workdir(args.src)
+    except lib.UnsafeWorkdir as err:
+        return {"ok": False, "error": str(err)}
     # 令牌证明审查员确实读到了这份 diff。读不到却回报“没有问题”，等于静默放行，必须拦住。
     token = secrets.token_hex(8)
     (work / "diff.patch").write_text(f"# prflow-token: {token}\n{diff}", encoding="utf-8")
@@ -155,6 +155,7 @@ def phase_run(args, cfg: dict, known: list[dict]) -> dict:
     verdicts = {p["id"]: {"status": p.get("status"), "note": str(p.get("note", "")).strip()}
                 for p in raw.get("previous") or [] if isinstance(p, dict) and p.get("id") in open_ids}
     result = {"ok": True, "empty": False, "truncated": truncated,
+              "model": os.environ.get(f"{args.reviewer.upper()}_REVIEW_MODEL", "").strip(),
               "summary": str(raw.get("summary", "")).strip(),
               "findings": normalize(raw.get("findings"), rv["max_findings"]),
               "verdicts": verdicts,
@@ -180,6 +181,9 @@ def phase_publish(gh: lib.GitHub, args, cfg: dict, result: dict | None) -> int:
     still = [f for f in mine if f.get("state") == "open" and f not in fixed]
     lines = {path: set(nums) for path, nums in result["lines"].items()}
     new = result["findings"]
+    if result.get("model"):
+        # 评论里写明实际出意见的模型，接口换了模型也不会张冠李戴。
+        label = f"{label}（{result['model']}）"
 
     for f in fixed:
         gh.update_finding(f, state="fixed", fixed_sha=args.head)
