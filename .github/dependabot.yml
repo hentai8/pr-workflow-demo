@@ -12,8 +12,10 @@ updates:
       prefix: chore
     groups:
       patch:
+        patterns: ["*"]
         update-types: [patch]
       minor-and-major:
+        patterns: ["*"]
         update-types: [minor, major]
   - package-ecosystem: github-actions
     directory: /
