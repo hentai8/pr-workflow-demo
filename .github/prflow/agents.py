@@ -20,8 +20,20 @@ class AgentError(RuntimeError):
     pass
 
 
+# 审查工具读的是 PR 里的内容，要当作不可信输入。它的子进程只拿自己那一个接口的密钥：
+# GitHub 令牌和另一个审查位的密钥都不传给它。
+_NEVER = ("GITHUB_TOKEN", "GH_TOKEN")
+_OWN_PREFIX = {"claude": "CLAUDE_REVIEW_", "codex": "CODEX_REVIEW_"}
 # 嵌套在另一个 Claude Code 会话里本地试跑时，这些变量会干扰子进程。
-_STRIP = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "ANTHROPIC_AUTH_TOKEN")
+_NESTED = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "ANTHROPIC_AUTH_TOKEN")
+
+
+def child_env(cli: str, environ: dict | None = None) -> dict:
+    """审查工具子进程的环境变量：去掉 GitHub 令牌、别的审查位的配置和会干扰嵌套运行的变量。"""
+    source = os.environ if environ is None else environ
+    others = tuple(prefix for name, prefix in _OWN_PREFIX.items() if name != cli)
+    return {k: v for k, v in source.items()
+            if k not in _NEVER and k not in _NESTED and not k.startswith(others)}
 
 
 def _require(name: str) -> str:
@@ -32,7 +44,7 @@ def _require(name: str) -> str:
 
 
 def run_claude(prompt: str, cwd: str, schema: dict, timeout: int) -> dict:
-    env = {k: v for k, v in os.environ.items() if k not in _STRIP}
+    env = child_env("claude")
     env["ANTHROPIC_API_KEY"] = _require("CLAUDE_REVIEW_TOKEN")
     base = os.environ.get("CLAUDE_REVIEW_BASE_URL", "").strip()
     if base:
@@ -83,7 +95,7 @@ def run_codex(prompt: str, cwd: str, schema: dict, timeout: int) -> dict:
             encoding="utf-8")
         schema_file, out_file = home_path / "schema.json", home_path / "last-message.json"
         schema_file.write_text(json.dumps(schema), encoding="utf-8")
-        env = {**os.environ, "CODEX_HOME": home}
+        env = {**child_env("codex"), "CODEX_HOME": home}
         cmd = ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
                "--color", "never", "--output-schema", str(schema_file), "-o", str(out_file), prompt]
         proc = _run(cmd, cwd, env, timeout)
