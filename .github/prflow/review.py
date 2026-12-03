@@ -155,6 +155,7 @@ def phase_run(args, cfg: dict, known: list[dict]) -> dict:
     verdicts = {p["id"]: {"status": p.get("status"), "note": str(p.get("note", "")).strip()}
                 for p in raw.get("previous") or [] if isinstance(p, dict) and p.get("id") in open_ids}
     result = {"ok": True, "empty": False, "truncated": truncated,
+              "model": os.environ.get(f"{args.reviewer.upper()}_REVIEW_MODEL", "").strip(),
               "summary": str(raw.get("summary", "")).strip(),
               "findings": normalize(raw.get("findings"), rv["max_findings"]),
               "verdicts": verdicts,
@@ -180,6 +181,9 @@ def phase_publish(gh: lib.GitHub, args, cfg: dict, result: dict | None) -> int:
     still = [f for f in mine if f.get("state") == "open" and f not in fixed]
     lines = {path: set(nums) for path, nums in result["lines"].items()}
     new = result["findings"]
+    if result.get("model"):
+        # 评论里写明实际出意见的模型，接口换了模型也不会张冠李戴。
+        label = f"{label}（{result['model']}）"
 
     for f in fixed:
         gh.update_finding(f, state="fixed", fixed_sha=args.head)

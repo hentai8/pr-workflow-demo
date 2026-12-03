@@ -53,13 +53,13 @@ AI 意见怎么处理：
 | `scripts/set_review_tokens.sh` | 把两个接口密钥存进仓库 Secrets，密钥只从键盘读入 |
 | `CLAUDE.md`、`AGENTS.md` | 写给 Claude Code 和 Codex 的“提 PR”步骤 |
 
-两个审查位分别用 Claude Code 和 Codex 的命令行工具在 runner 上无交互运行，只有只读能力。审查员读的是 PR 里的内容，按不可信输入对待：运行它的那一步里没有 GitHub 令牌，只有它自己那个接口的密钥；评论和门禁状态由前后两个不运行 AI 的步骤来写；它的输出在发布前会滤掉密钥原文。接口的密钥和地址是仓库 Secret，模型名是仓库变量。Secret 要在 Actions 和 Dependabot 两处各存一份，后者供 Dependabot 开的 PR 使用。
+每个审查位怎么运行在 `config.toml` 里选：无交互运行 Claude Code 或 Codex 的命令行工具（能自己读仓库找上下文，只读，但一次要几分钟到十几分钟），或者直接调用 Anthropic Messages 兼容接口（一次请求出结果，约一分钟，只看得到 diff 和被改动文件的内容）。评论里会写明实际出意见的模型名。审查员读的是 PR 里的内容，按不可信输入对待：运行它的那一步里没有 GitHub 令牌，只有它自己那个接口的密钥；评论和门禁状态由前后两个不运行 AI 的步骤来写；它的输出在发布前会滤掉密钥原文。接口的密钥和地址是仓库 Secret，模型名是仓库变量。Secret 要在 Actions 和 Dependabot 两处各存一份，后者供 Dependabot 开的 PR 使用。
 
 | 名称 | 类型 | 说明 |
 |---|---|---|
 | `CLAUDE_REVIEW_TOKEN`、`CODEX_REVIEW_TOKEN` | Secret | 两个接口的密钥 |
 | `CLAUDE_REVIEW_BASE_URL`、`CODEX_REVIEW_BASE_URL` | Secret | 接口地址，不设表示官方接口。它不是密钥，存成 Secret 只是为了不出现在公开的运行日志里 |
-| `CLAUDE_REVIEW_MODEL`、`CODEX_REVIEW_MODEL` | 变量 | 模型名。Codex 一侧必填 |
+| `CLAUDE_REVIEW_MODEL`、`CODEX_REVIEW_MODEL` | 变量 | 模型名。Codex 一侧必填；直接调用接口时 Claude 一侧也必填 |
 
 ## 首次设置
 

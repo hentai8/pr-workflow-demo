@@ -1,4 +1,10 @@
-"""在 runner 上无交互地运行 Claude Code 和 Codex，拿回符合 JSON Schema 的结果。
+"""让一个审查位出结果：拿回符合 JSON Schema 的 JSON。有三种运行方式，在 config.toml 里按审查位选：
+
+  claude    无交互运行 Claude Code 命令行。它能自己读仓库找上下文，但要来回很多轮，慢。
+  codex     无交互运行 Codex 命令行。同上。
+  messages  直接调用 Anthropic Messages 兼容接口，一次请求出结果。快；
+            它没有读文件的能力，只看得到提示词里附上的 diff 和被改动文件的内容。
+            用的是 CLAUDE_REVIEW_* 这一组配置，模型名必填。
 
 两个命令行工具都只给只读能力：能读仓库，不能改文件，不能执行命令。
 
@@ -14,6 +20,8 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import urllib.error
+import urllib.request
 
 
 class AgentError(RuntimeError):
@@ -118,7 +126,85 @@ def _run(cmd: list[str], cwd: str, env: dict, timeout: int) -> subprocess.Comple
     return proc
 
 
-RUNNERS = {"claude": run_claude, "codex": run_codex}
+# 直接调用接口时，附在提示词后面的内容上限（字符数）。
+ATTACH_LIMIT = 300_000
+SOURCE_LIMIT = 120_000
+
+
+def attachments(cwd: str) -> str:
+    """没有读文件的工具时，把提示词里提到的文件直接附上。
+
+    包括 .prflow-review/ 下的全部文件，以及 diff 涉及的文件的当前内容（给审查员一点上下文）。
+    """
+    root = pathlib.Path(cwd).resolve()
+    work = root / ".prflow-review"
+    parts = []
+    if work.is_dir():
+        for p in sorted(work.iterdir()):
+            if p.is_file() and not p.is_symlink():
+                parts.append(f"===== .prflow-review/{p.name} =====\n{p.read_text(encoding='utf-8', errors='replace')}")
+    budget = SOURCE_LIMIT
+    diff = work / "diff.patch"
+    if diff.is_file():
+        for line in diff.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.startswith("+++ b/"):
+                continue
+            rel = line[6:].strip()
+            target = (root / rel).resolve()
+            # PR 可以提交指向仓库外的符号链接，解析后不在仓库里的一律不读。
+            if root not in target.parents or not target.is_file():
+                continue
+            text = target.read_text(encoding="utf-8", errors="replace")
+            if len(text) <= budget:
+                budget -= len(text)
+                parts.append(f"===== {rel}（当前完整内容）=====\n{text}")
+    return "\n\n".join(parts)[:ATTACH_LIMIT]
+
+
+def _json_from_text(text: str):
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[-1].rsplit("```", 1)[0]
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def run_messages(prompt: str, cwd: str, schema: dict, timeout: int) -> dict:
+    token = _require("CLAUDE_REVIEW_TOKEN")
+    model = _require("CLAUDE_REVIEW_MODEL")
+    base = (os.environ.get("CLAUDE_REVIEW_BASE_URL", "").strip() or "https://api.anthropic.com").rstrip("/")
+    content = (prompt + "\n\n你没有读文件的工具。上面提到的文件，以及这次改动涉及的文件的当前内容，"
+               "都附在下面；只根据它们作答。\n\n" + attachments(cwd))
+    # 强制调用工具时不能同时开“思考”（官方接口会直接报错）；不关的话，有的模型会把输出额度全花在思考上。
+    body = {"model": model, "max_tokens": 16000, "thinking": {"type": "disabled"},
+            "messages": [{"role": "user", "content": content}],
+            "tools": [{"name": "report", "description": "提交结果", "input_schema": schema}],
+            "tool_choice": {"type": "tool", "name": "report"}}
+    req = urllib.request.Request(base + "/v1/messages", data=json.dumps(body).encode(), method="POST", headers={
+        "x-api-key": token, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read())
+    except urllib.error.HTTPError as err:
+        raise AgentError(f"接口返回 {err.code}：{err.read().decode(errors='replace')[:300]}") from None
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as err:
+        raise AgentError(f"调用接口失败：{err}") from None
+    blocks = data.get("content") if isinstance(data, dict) else None
+    for block in blocks or []:
+        if block.get("type") == "tool_use" and isinstance(block.get("input"), dict):
+            return block["input"]
+    # 有的模型不按要求调用工具，而是把 JSON 直接写在正文里。
+    for block in blocks or []:
+        found = _json_from_text(block.get("text", "")) if block.get("type") == "text" else None
+        if found is not None:
+            return found
+    raise AgentError(f"模型没有返回结构化结果：{json.dumps(data, ensure_ascii=False)[:300]}")
+
+
+RUNNERS = {"claude": run_claude, "codex": run_codex, "messages": run_messages}
 
 
 def run(cli: str, prompt: str, cwd: str, schema: dict, timeout: int, validate=None, attempts: int = 2) -> dict:

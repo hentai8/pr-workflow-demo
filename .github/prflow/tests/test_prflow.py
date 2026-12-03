@@ -1,10 +1,12 @@
 """prflow 纯逻辑的单元测试。运行：python3 -m unittest discover -s .github/prflow/tests -v"""
+import http.server
 import json
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -289,6 +291,77 @@ class ReleaseGitTest(unittest.TestCase):
         self.assertEqual(lib.parse_marker(body)["kind"], "release")
 
 
+class MessagesRunnerTest(unittest.TestCase):
+    """直接调用接口的运行方式。用本机起的假接口代替真实服务。"""
+
+    def setUp(self):
+        test = self
+        test.seen = []
+        test.reply = {"content": [{"type": "tool_use", "name": "report", "input": {"ok": 1}}]}
+        test.status = 200
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                test.seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}, body))
+                raw = json.dumps(test.reply).encode()
+                self.send_response(test.status)
+                self.send_header("content-length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self.tmp.name)
+        (root / ".prflow-review").mkdir()
+        (root / ".prflow-review" / "diff.patch").write_text(
+            "# prflow-token: abc\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-x\n+y\n--- a/leak\n+++ b/leak\n")
+        (root / "a.go").write_text("package a // 完整文件\n")
+        (root / "leak").symlink_to("/etc/hostname")
+        self.env = {"CLAUDE_REVIEW_TOKEN": "sk-test-0001", "CLAUDE_REVIEW_MODEL": "some-model",
+                    "CLAUDE_REVIEW_BASE_URL": f"http://127.0.0.1:{self.server.server_port}/anthropic/"}
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def call(self):
+        with mock.patch.dict(os.environ, self.env):
+            return agents.run_messages("提示词", self.tmp.name, {"type": "object"}, 10)
+
+    def test_one_request_with_the_diff_and_changed_files_attached(self):
+        self.assertEqual(self.call(), {"ok": 1})
+        path, headers, body = self.seen[0]
+        self.assertEqual(path, "/anthropic/v1/messages")
+        self.assertEqual(headers["x-api-key"], "sk-test-0001")
+        self.assertEqual((body["model"], body["tool_choice"]), ("some-model", {"type": "tool", "name": "report"}))
+        text = body["messages"][0]["content"]
+        for needle in ("提示词", "# prflow-token: abc", "package a // 完整文件"):
+            self.assertIn(needle, text)
+        # 指向仓库外的符号链接不读。
+        self.assertNotIn("leak（当前完整内容）", text)
+
+    def test_json_written_as_text_is_accepted(self):
+        self.reply = {"content": [{"type": "text", "text": "```json\n{\"ok\": 2}\n```"}]}
+        self.assertEqual(self.call(), {"ok": 2})
+
+    def test_failures_raise(self):
+        self.reply = {"content": [{"type": "text", "text": "没有按要求输出"}]}
+        with self.assertRaises(agents.AgentError):
+            self.call()
+        self.status, self.reply = 401, {"error": "bad key"}
+        with self.assertRaisesRegex(agents.AgentError, "401"):
+            self.call()
+        del self.env["CLAUDE_REVIEW_MODEL"]
+        with self.assertRaisesRegex(agents.AgentError, "CLAUDE_REVIEW_MODEL"):
+            self.call()
+
+
 class PhaseRunTest(unittest.TestCase):
     """“审查”这一步：不碰 GitHub，只产出结果文件。用假的审查员代替真实的命令行工具。"""
 
@@ -331,7 +404,7 @@ class PhaseRunTest(unittest.TestCase):
         return fake
 
     def run_phase(self, fake, head=None):
-        with mock.patch.dict(agents.RUNNERS, {"claude": fake}), \
+        with mock.patch.dict(agents.RUNNERS, {self.cfg["reviewers"]["claude"]["cli"]: fake}), \
                 mock.patch.dict(os.environ, {"CLAUDE_REVIEW_TOKEN": self.SECRET}):
             return review.phase_run(self.args(head), self.cfg, self.known)
 
