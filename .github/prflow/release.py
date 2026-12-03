@@ -173,8 +173,7 @@ def plan_release(src: str, source: str, target: str, cfg: dict) -> dict | None:
     prompt = (lib.ROOT / "prompts" / "summary.md").read_text(encoding="utf-8")
     prompt = prompt.replace("@@SOURCE@@", source).replace("@@TARGET@@", target)
     schema = json.loads((lib.ROOT / "schema" / "summary.json").read_text(encoding="utf-8"))
-    # 摘要由第一个审查位的模型来写。
-    writer = next(iter(cfg["reviewers"].values()))
+    writer = cfg["reviewers"][cfg["release"]["summary_writer"]]
     ai = None
     try:
         ai = lib.redact(agents.run(writer["cli"], prompt, src, schema, cfg["review"]["timeout_seconds"]),

@@ -44,10 +44,10 @@ jobs:
           node-version: 22
       - name: 安装写摘要用的命令行工具
         run: |
-          pkg=$(python3 -c "import tomllib;print(next(iter(tomllib.load(open('.github/prflow/config.toml','rb'))['reviewers'].values()))['cli_package'])")
+          pkg=$(python3 -c "import tomllib;c=tomllib.load(open('.github/prflow/config.toml','rb'));print(c['reviewers'][c['release']['summary_writer']]['cli_package'])")
           npm install --global "$pkg"
       # 和 AI 审查一样分步：让 AI 写摘要的那一步没有 GitHub 令牌。
-      # 摘要由 config.toml 里的第一个审查位来写，这里只给它那一个接口的密钥。
+      # 摘要由 config.toml 里 release.summary_writer 指定的审查位来写，这里只给它那一个接口的密钥。
       - name: 计划：算出要开哪些 PR，让 AI 写摘要（这一步没有 GitHub 令牌）
         env:
           CLAUDE_REVIEW_TOKEN: ${{ secrets.CLAUDE_REVIEW_TOKEN }}
