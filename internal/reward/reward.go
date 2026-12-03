@@ -47,5 +47,8 @@ func APR(periodReward, staked decimal.Decimal, periodsPerYear int64) (decimal.De
 	if periodsPerYear <= 0 {
 		return decimal.Zero, errors.New("reward: periodsPerYear must be positive")
 	}
+	if periodReward.IsNegative() {
+		return decimal.Zero, ErrNegativeAmount
+	}
 	return periodReward.Mul(decimal.NewFromInt(periodsPerYear)).DivRound(staked, 8), nil
 }
