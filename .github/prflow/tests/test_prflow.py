@@ -346,6 +346,19 @@ class MessagesRunnerTest(unittest.TestCase):
         # 指向仓库外的符号链接不读。
         self.assertNotIn("leak（当前完整内容）", text)
 
+    def test_symlinked_workdir_is_never_read(self):
+        root = pathlib.Path(self.tmp.name)
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        pathlib.Path(outside.name, "diff.patch").write_text("仓库外的内容\n+++ b/a.go\n")
+        for p in (root / ".prflow-review").iterdir():
+            p.unlink()
+        (root / ".prflow-review").rmdir()
+        (root / ".prflow-review").symlink_to(outside.name)
+        self.assertEqual(agents.attachments(self.tmp.name), "")
+        with self.assertRaises(lib.UnsafeWorkdir):
+            lib.workdir(self.tmp.name)
+
     def test_json_written_as_text_is_accepted(self):
         self.reply = {"content": [{"type": "text", "text": "```json\n{\"ok\": 2}\n```"}]}
         self.assertEqual(self.call(), {"ok": 2})
@@ -424,6 +437,15 @@ class PhaseRunTest(unittest.TestCase):
 
     def test_no_changes(self):
         self.assertEqual(self.run_phase(self.reviewer(), head=self.base), {"ok": True, "empty": True})
+
+    def test_symlinked_workdir_fails_closed(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        pathlib.Path(self.repo, ".prflow-review").symlink_to(outside.name)
+        result = self.run_phase(self.reviewer())
+        self.assertFalse(result["ok"])
+        self.assertIn("拒绝运行", result["error"])
+        self.assertEqual(os.listdir(outside.name), [])
 
 
 if __name__ == "__main__":

@@ -23,6 +23,8 @@ import tempfile
 import urllib.error
 import urllib.request
 
+import lib
+
 
 class AgentError(RuntimeError):
     pass
@@ -137,15 +139,17 @@ def attachments(cwd: str) -> str:
     包括 .prflow-review/ 下的全部文件，以及 diff 涉及的文件的当前内容（给审查员一点上下文）。
     """
     root = pathlib.Path(cwd).resolve()
-    work = root / ".prflow-review"
+    work = root / lib.WORKDIR
     parts = []
-    if work.is_dir():
-        for p in sorted(work.iterdir()):
+    # 只读流程自己写出的那几个文件，而且目录和文件都不能是符号链接。
+    if work.is_dir() and not work.is_symlink():
+        for name in lib.WORK_FILES:
+            p = work / name
             if p.is_file() and not p.is_symlink():
-                parts.append(f"===== .prflow-review/{p.name} =====\n{p.read_text(encoding='utf-8', errors='replace')}")
+                parts.append(f"===== {lib.WORKDIR}/{name} =====\n{p.read_text(encoding='utf-8', errors='replace')}")
     budget = SOURCE_LIMIT
     diff = work / "diff.patch"
-    if diff.is_file():
+    if parts and diff.is_file() and not diff.is_symlink():
         for line in diff.read_text(encoding="utf-8", errors="replace").splitlines():
             if not line.startswith("+++ b/"):
                 continue

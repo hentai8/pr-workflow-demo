@@ -29,7 +29,6 @@ import agents  # noqa: E402
 import lib  # noqa: E402
 
 SUMMARY_CONTEXT = "release/summary"
-WORKDIR = ".prflow-review"
 _PR_REF = re.compile(r"\(#(\d+)\)\s*$")
 
 
@@ -163,8 +162,7 @@ def plan_release(src: str, source: str, target: str, cfg: dict) -> dict | None:
         print(f"{source} 和 {target} 内容相同，没有可发布的改动。")
         return None
     facts = collect(src, source, target, cfg)
-    work = pathlib.Path(src) / WORKDIR
-    work.mkdir(exist_ok=True)
+    work = lib.workdir(src)
     (work / "release.json").write_text(json.dumps(facts, ensure_ascii=False, indent=2), encoding="utf-8")
     limit = cfg["review"]["max_diff_bytes"]
     diff = lib.git("diff", "--no-color", ref(target), ref(source), "--", ".",
