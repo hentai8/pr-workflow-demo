@@ -24,7 +24,8 @@ jobs:
   sync:
     name: 开或更新发布 PR
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 要大于 config.toml 里 timeout_seconds 的两倍（失败会重试一次）。
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v7
         with:

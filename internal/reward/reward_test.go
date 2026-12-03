@@ -62,4 +62,16 @@ func TestAPR(t *testing.T) {
 	if _, err := APR(d("10"), d("0"), 365); err == nil {
 		t.Fatal("want error for zero stake")
 	}
+	if _, err := APR(d("-10"), d("73000"), 365); !errors.Is(err, ErrNegativeAmount) {
+		t.Fatalf("want ErrNegativeAmount for a negative reward, got %v", err)
+	}
+}
+
+func TestPerValidator(t *testing.T) {
+	if got := PerValidator(d("100"), 3); !got.Equal(d("33")) {
+		t.Fatalf("got %s, want 33", got)
+	}
+	if got := PerValidator(d("2"), 5); !got.Equal(d("0")) {
+		t.Fatalf("got %s, want 0", got)
+	}
 }

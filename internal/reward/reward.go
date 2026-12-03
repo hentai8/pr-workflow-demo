@@ -47,5 +47,16 @@ func APR(periodReward, staked decimal.Decimal, periodsPerYear int64) (decimal.De
 	if periodsPerYear <= 0 {
 		return decimal.Zero, errors.New("reward: periodsPerYear must be positive")
 	}
+	if periodReward.IsNegative() {
+		return decimal.Zero, ErrNegativeAmount
+	}
 	return periodReward.Mul(decimal.NewFromInt(periodsPerYear)).DivRound(staked, 8), nil
+}
+
+// PerValidator 把一个周期的奖励平均分给当前的活跃验证人，返回每个验证人的份额。
+//
+// 向下取整到最小单位，余数留在奖励池里，下一个周期再分。
+func PerValidator(total decimal.Decimal, validators int64) decimal.Decimal {
+	share, _ := total.QuoRem(decimal.NewFromInt(validators), 0)
+	return share
 }
