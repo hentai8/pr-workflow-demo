@@ -67,12 +67,28 @@ func Build(items []Item, maxItems int) ([]Batch, error) {
 	return batches, nil
 }
 
-// Scale 把每笔打款按 num/den 的比例缩放，用于资金池不足额时按比例分摊。
-func Scale(items []Item, num, den int64) []Item {
-	out := make([]Item, len(items))
-	for i, it := range items {
-		ratio := decimal.NewFromInt(num).Div(decimal.NewFromInt(den))
-		out[i] = Item{Address: it.Address, Amount: it.Amount.Mul(ratio)}
+// ErrInvalidRatio 表示缩放比例不合法：要求 den > 0 且 0 <= num <= den。
+var ErrInvalidRatio = errors.New("payout: ratio must satisfy den > 0 and 0 <= num <= den")
+
+// Scale 把每笔打款按 num/den 的比例缩小，用于资金池不足额时按比例分摊。
+//
+// 每笔向下取整到最小单位，所以缩放后的合计不会超过原合计的 num/den，
+// 取整留下的零头不分配。缩放后为 0 的打款会被去掉，因为 Build 不接受 0 金额。
+func Scale(items []Item, num, den int64) ([]Item, error) {
+	if den <= 0 || num < 0 || num > den {
+		return nil, ErrInvalidRatio
 	}
-	return out
+	n, d := decimal.NewFromInt(num), decimal.NewFromInt(den)
+	out := make([]Item, 0, len(items))
+	for _, it := range items {
+		if it.Amount.Sign() <= 0 {
+			return nil, ErrNonPositiveAmount
+		}
+		// QuoRem 是精确的整数除法，不依赖全局的 DivisionPrecision。
+		scaled, _ := it.Amount.Mul(n).QuoRem(d, 0)
+		if scaled.Sign() > 0 {
+			out = append(out, Item{Address: it.Address, Amount: scaled})
+		}
+	}
+	return out, nil
 }
